@@ -1,0 +1,19 @@
+[Unit]
+Description=Oracle Cloud ARM Hunter v3.0
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/oracle-cloud-free-arm-instance
+ExecStart=/usr/bin/python3 /root/oracle-cloud-free-arm-instance/oracle_manager.py
+Restart=on-failure
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
