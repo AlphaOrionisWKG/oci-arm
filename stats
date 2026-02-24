@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Oracle ARM Hunter — Dashboard de métricas em tempo real."""
+
+import json
+import os
+import signal
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+STATE_FILE = Path(__file__).resolve().parent / "state.json"
+SERVICE_NAME = "oracle-creator.service"
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+GREEN = "\033[32m"
+YELLOW = "\033[33m"
+RED = "\033[31m"
+CYAN = "\033[36m"
+WHITE = "\033[97m"
+BG_GREEN = "\033[42m"
+BG_RED = "\033[41m"
+BG_YELLOW = "\033[43m"
+
+
+def fmt_duration(seconds):
+    s = int(seconds)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    parts = []
+    if d:
+        parts.append(f"{d}d")
+    if h:
+        parts.append(f"{h}h")
+    if m:
+        parts.append(f"{m}m")
+    parts.append(f"{s}s")
+    return " ".join(parts)
+
+
+def fmt_ts(iso_str):
+    if not iso_str:
+        return f"{DIM}nunca{RESET}"
+    try:
+        dt = datetime.fromisoformat(iso_str)
+        ago = datetime.now() - dt
+        return f"{dt.strftime('%d/%m/%Y %H:%M:%S')} {DIM}({fmt_duration(ago.total_seconds())} atrás){RESET}"
+    except Exception:
+        return iso_str
+
+
+def get_service_pid():
+    """Pega o PID do processo principal via systemd."""
+    try:
+        import subprocess
+        result = subprocess.run(
+            ["systemctl", "show", SERVICE_NAME, "--property=MainPID", "--value"],
+            capture_output=True, text=True, timeout=5,
+        )
+        pid = int(result.stdout.strip())
+        return pid if pid > 0 else None
+    except Exception:
+        return None
+
+
+def pid_is_alive(pid):
+    """Verifica se o PID está vivo."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError):
+        return False
+
+
+def request_fresh_state(pid):
+    """Envia SIGUSR1 ao processo para forçar um save fresco, depois lê."""
+    try:
+        os.kill(pid, signal.SIGUSR1)
+        # Espera o arquivo ser escrito
+        time.sleep(0.3)
+    except (OSError, ProcessLookupError):
+        pass
+
+
+def main():
+    w = 52
+    line = "─" * w
+
+    print()
+    print(f"  {CYAN}{BOLD}{'Oracle ARM Hunter v3.0':^{w}}{RESET}")
+    print(f"  {DIM}{line}{RESET}")
+    print()
+
+    # ── Verificar PID do processo ──
+    pid = get_service_pid()
+    process_alive = pid is not None and pid_is_alive(pid)
+
+    if process_alive:
+        # Solicitar estado fresco via SIGUSR1
+        request_fresh_state(pid)
+        pid_info = f"{GREEN}{BOLD}{pid}{RESET}"
+        status_badge = f" {BG_GREEN}{BOLD}{WHITE} ATIVO {RESET} "
+    else:
+        pid_info = f"{RED}{BOLD}N/A{RESET}"
+        status_badge = f" {BG_RED}{BOLD}{WHITE} PARADO {RESET} "
+
+    # ── Ler state.json ──
+    if not STATE_FILE.exists():
+        print(f"  Processo       PID {pid_info}  {status_badge}")
+        print()
+        print(f"  {RED}state.json não encontrado. O serviço ainda não foi executado.{RESET}")
+        print()
+        sys.exit(1)
+
+    with open(STATE_FILE) as f:
+        st = json.load(f)
+
+    success = st.get("success", False)
+    runtime = st.get("total_runtime_seconds", 0)
+    attempts = st.get("total_attempts", 0)
+    created = st.get("instances_created", 0)
+    sessions = st.get("sessions", [])
+    errors = st.get("errors", [])
+    state_pid = st.get("_pid")
+    next_save = st.get("_next_save_in")
+
+    # Se sucesso e processo não está rodando, é porque concluiu
+    if success and not process_alive:
+        status_badge = f" {BG_GREEN}{BOLD}{WHITE} CONCLUÍDO {RESET} "
+
+    # Início do script (primeira sessão)
+    if sessions:
+        inicio = fmt_ts(sessions[0].get("started"))
+    else:
+        inicio = f"{DIM}nunca{RESET}"
+
+    print(f"  Processo       PID {pid_info}  {status_badge}")
+
+    # Verificar consistência: PID do state vs PID real
+    if state_pid and pid and state_pid != pid:
+        print(f"  {DIM}(state PID {state_pid} ≠ systemd PID {pid} — reinício recente){RESET}")
+
+    print(f"  Início         {inicio}")
+    print(f"  Tempo total    {BOLD}{fmt_duration(runtime)}{RESET}")
+    print(f"  Tentativas     {BOLD}{attempts}{RESET}")
+    print(f"  Criadas        {BOLD}{GREEN}{created}{RESET} / 2")
+    print(f"  Sessões        {BOLD}{len(sessions)}{RESET}")
+
+    # Próximo save
+    if process_alive and next_save is not None:
+        print(f"  Próximo save   {BOLD}{fmt_duration(next_save)}{RESET}")
+    print()
+
+    print(f"  {DIM}{line}{RESET}")
+    print(f"  {BOLD}Datas{RESET}")
+    print(f"  {DIM}{line}{RESET}")
+    print(f"  Último save    {fmt_ts(st.get('last_save'))}")
+    print(f"  Última tent.   {fmt_ts(st.get('last_attempt'))}")
+    print(f"  Último sucesso {fmt_ts(st.get('last_success'))}")
+    print()
+
+    # Sessões
+    if sessions:
+        print(f"  {DIM}{line}{RESET}")
+        print(f"  {BOLD}Sessões (últimas 5){RESET}")
+        print(f"  {DIM}{line}{RESET}")
+        for s in sessions[-5:]:
+            ended = s.get("ended")
+            if ended:
+                try:
+                    dur = datetime.fromisoformat(ended) - datetime.fromisoformat(s["started"])
+                    dur_str = f"{DIM}({fmt_duration(dur.total_seconds())}){RESET}"
+                except Exception:
+                    dur_str = ""
+                status = f"{GREEN}encerrada{RESET}"
+            else:
+                dur_str = f"{YELLOW}ativa{RESET}"
+                status = f"{YELLOW}rodando{RESET}"
+            start = datetime.fromisoformat(s["started"]).strftime("%d/%m %H:%M")
+            print(f"  {DIM}#{s['id']}{RESET}  {start}  {status} {dur_str}")
+        print()
+
+    # Erros
+    if errors:
+        print(f"  {DIM}{line}{RESET}")
+        print(f"  {BOLD}{RED}Últimos erros (máx 5){RESET}")
+        print(f"  {DIM}{line}{RESET}")
+        for e in errors[-5:]:
+            ts = datetime.fromisoformat(e["time"]).strftime("%d/%m %H:%M")
+            msg = e["msg"][:60]
+            print(f"  {DIM}{ts}{RESET}  {RED}{msg}{RESET}")
+        print()
+
+    # Taxa
+    if attempts > 0 and runtime > 0:
+        rate = attempts / (runtime / 3600)
+        print(f"  {DIM}{line}{RESET}")
+        print(f"  {DIM}Taxa: ~{rate:.1f} tentativas/hora{RESET}")
+        print()
+
+
+if __name__ == "__main__":
+    main()
