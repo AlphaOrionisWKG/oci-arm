@@ -1,0 +1,8 @@
+.idea
+state.json
+state.json.tmp
+__pycache__/
+*.pyc
+.env
+venv/oracle.sh
+screenshot.png
