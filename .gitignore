@@ -1,8 +1,20 @@
-.idea
+# Credenciais — nunca versionar
+.env
+
+# Estado de execução — gerado em runtime
 state.json
 state.json.tmp
+
+# Python
+venv/
 __pycache__/
 *.pyc
-.env
-venv/oracle.sh
+*.pyo
+
+# Arquivos legados / extras
+oracle.sh
 screenshot.png
+
+# IDEs
+.idea
+.vscode
